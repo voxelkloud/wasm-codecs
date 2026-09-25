@@ -9,6 +9,7 @@ import {
   decodeLazChunks,
   decodeLazFile,
   initLazCodec,
+  lazSelectionForAttributes,
   readLasHeader,
 } from "./index.js";
 
@@ -270,5 +271,52 @@ describe("decodeLazChunks", () => {
     const expected = lasPoints("fmt2");
     expect(out[0]).toEqual(expected);
     expect(out[1]).toEqual(expected.subarray(0, 10 * 26));
+  });
+});
+
+describe("lazSelectionForAttributes", () => {
+  it("always decompresses the layer laszip never skips", () => {
+    // Empty in, and the mask is still not zero: the returns/XY layer comes back
+    // whatever is asked for, so a mask that left it out would describe
+    // something the decompressor does not do.
+    expect(lazSelectionForAttributes([])).toBe(LazField.XY_RETURNS_CHANNEL);
+  });
+
+  it("asks for less than everything when the plan reads less", () => {
+    const viewer = lazSelectionForAttributes(["position", "rgb"]);
+    expect(viewer).toBe(
+      LazField.XY_RETURNS_CHANNEL | LazField.Z | LazField.RGB,
+    );
+    // THE WHOLE POINT, as an assertion: a viewer's mask must be a proper
+    // subset of ALL, or the selective path is decoding everything under
+    // another name.
+    expect(viewer).not.toBe(LazField.ALL);
+    expect(viewer & LazField.GPS_TIME).toBe(0);
+    expect(viewer & LazField.INTENSITY).toBe(0);
+  });
+
+  it("adds one layer per attribute the plan names", () => {
+    const base = lazSelectionForAttributes(["position"]);
+    const withClass = lazSelectionForAttributes(["position", "classification"]);
+    expect(withClass).toBe(base | LazField.CLASSIFICATION);
+    expect(lazSelectionForAttributes(["position", "intensity"])).toBe(
+      base | LazField.INTENSITY,
+    );
+  });
+
+  it("takes the flags layer with the scanner channel", () => {
+    // Byte 15 of a point format 6 record is assembled from two layers, and the
+    // channel alone would leave the flag half holding the first point's value.
+    expect(lazSelectionForAttributes(["scanner channel"]) & LazField.FLAGS)
+      .toBe(LazField.FLAGS);
+  });
+
+  it("treats an unknown name as an extra byte, not as everything", () => {
+    // `lasDimensions` emits a closed set of names, so anything else came from
+    // the Extra Bytes VLR. Falling back to ALL here would silently undo the
+    // optimisation for every file that carries an extra dimension.
+    const mask = lazSelectionForAttributes(["position", "Reflectance"]);
+    expect(mask & LazField.EXTRA_BYTES).toBe(LazField.EXTRA_BYTES);
+    expect(mask & LazField.GPS_TIME).toBe(0);
   });
 });
